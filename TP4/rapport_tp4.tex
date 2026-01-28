@@ -1,0 +1,717 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{geometry}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{enumitem}
+
+\geometry{margin=2.5cm}
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{TP4 - Advanced Vision \& 3D Data}
+\lhead{Deep Learning Engineering}
+\cfoot{\thepage}
+
+% Code listings style
+\lstdefinestyle{pythonstyle}{
+    language=Python,
+    basicstyle=\ttfamily\footnotesize,
+    keywordstyle=\color{blue}\bfseries,
+    commentstyle=\color{gray}\itshape,
+    stringstyle=\color{red},
+    showstringspaces=false,
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    backgroundcolor=\color{gray!10}
+}
+
+\lstset{style=pythonstyle}
+
+\title{
+    \textbf{Practical Work 4} \\
+    \Large Advanced Vision, Segmentation, and 3D Data \\
+    \vspace{0.5cm}
+    \large Deep Learning Engineering - ENSPY
+}
+\author{KAMGA CHEUKO Franklin Davy   21p308}
+\date{26 janvier 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Ce rapport présente l'implémentation complète du TP4 portant sur la segmentation sémantique médicale avec l'architecture U-Net et l'introduction aux convolutions 3D pour données volumétriques. Nous appliquons les meilleures pratiques d'ingénierie Deep Learning, notamment le suivi d'expériences avec MLflow, l'implémentation de métriques personnalisées (Dice, IoU), et l'optimisation mémoire pour les architectures 3D.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ============================================================================
+\section{Part 1: Segmentation and MLOps Best Practices}
+% ============================================================================
+
+\subsection{Semantic Segmentation and the U-Net Architecture}
+
+\subsubsection{Output Type}
+
+Contrairement à la classification qui produit un vecteur de probabilités de classe unique, la segmentation sémantique génère un tenseur de sortie de dimensions \textbf{(H, W, C)} où :
+\begin{itemize}
+    \item \textbf{H} : hauteur de l'image
+    \item \textbf{W} : largeur de l'image
+    \item \textbf{C} : nombre de classes (1 pour binaire avec sigmoid, K pour multi-classe avec softmax)
+\end{itemize}
+
+Chaque pixel $(i, j)$ reçoit une prédiction de classe indépendante, préservant la résolution spatiale complète. Pour une tâche binaire, la sortie est $(H, W, 1)$ avec activation sigmoid ; pour K classes, $(H, W, K)$ avec softmax.
+
+\subsubsection{U-Net Structure}
+
+\paragraph{Rôle du chemin de décodage :}
+Le décodeur U-Net effectue un sur-échantillonnage progressif des cartes de caractéristiques grossières (produites par l'encodeur) pour restaurer la résolution spatiale d'origine. À chaque étape de décodage :
+\begin{enumerate}
+    \item Upsampling via Conv2DTranspose (déconvolution)
+    \item Fusion avec les caractéristiques de l'encodeur (skip connections)
+    \item Convolutions pour raffiner les prédictions
+\end{enumerate}
+
+\paragraph{Skip connections U-Net vs ResNet :}
+\begin{itemize}
+    \item \textbf{ResNet} : Connexions résiduelles \emph{additives} ($\mathbf{x} + F(\mathbf{x})$) pour faciliter l'optimisation par gradient
+    \item \textbf{U-Net} : Connexions par \emph{concaténation} $[\mathbf{x}_{\text{enc}}, \mathbf{x}_{\text{dec}}]$ qui fusionnent :
+    \begin{itemize}
+        \item Localisation fine (encodeur, haute résolution)
+        \item Contexte sémantique (décodeur, caractéristiques abstraites)
+    \end{itemize}
+\end{itemize}
+
+Cette approche permet au décodeur de récupérer les détails spatiaux perdus lors du downsampling.
+
+\subsubsection{Loss Functions}
+
+\paragraph{Problème de la cross-entropy classique :}
+Dans les images médicales, le foreground (tumeur, lésion) occupe souvent $<$5\% des pixels. La categorical/binary cross-entropy standard optimise la précision pixel-wise, conduisant à :
+\begin{itemize}
+    \item Sur-apprentissage du background (facile à prédire)
+    \item Sous-apprentissage du foreground (minoritaire)
+    \item Métriques de précision élevées mais segmentation inutile (tout prédire en background)
+\end{itemize}
+
+\paragraph{Fonction de perte alternative : Dice Loss}
+
+La Dice Loss, basée sur le coefficient de Dice (F1-score pour segmentation), optimise directement le chevauchement :
+
+\begin{equation}
+    \text{Dice} = \frac{2 \cdot |A \cap B|}{|A| + |B|}
+\end{equation}
+
+\begin{equation}
+    \mathcal{L}_{\text{Dice}} = 1 - \text{Dice}
+\end{equation}
+
+\paragraph{Fonction combinée (recommandée) :}
+\begin{equation}
+    \mathcal{L}_{\text{combined}} = \mathcal{L}_{\text{BCE}} + \mathcal{L}_{\text{Dice}}
+\end{equation}
+
+Cette combinaison équilibre :
+\begin{itemize}
+    \item \textbf{BCE} : calibration pixel-wise, gradients stables
+    \item \textbf{Dice} : optimisation du chevauchement, robuste au déséquilibre
+\end{itemize}
+
+Alternatives : Focal Loss (down-weight les exemples faciles), Tversky Loss (contrôle FP vs FN).
+
+\subsection{Engineering Practices: Experiment Tracking}
+
+\subsubsection{Convention de nommage MLflow}
+
+Proposition de convention stricte pour identifier clairement chaque expérience :
+
+\begin{verbatim}
+unet-{enc_blocks}x{filters0}_decTconv_opt-{opt}-lr{lr}_
+loss-{loss}_aug-{aug}_seed-{seed}_data-{dataset}
+\end{verbatim}
+
+\textbf{Exemples :}
+\begin{itemize}
+    \item \texttt{unet-4x32\_decTconv\_opt-adam-lr1e-3\_loss-bce+dice\_aug-basic\_seed-42\_data-cells}
+    \item \texttt{unet-5x16\_decTconv\_opt-sgd-lr5e-3\_loss-focal\_aug-none\_seed-1\_data-ct}
+\end{itemize}
+
+\textbf{Avantages :}
+\begin{itemize}
+    \item Identification rapide de l'architecture (4 blocs, 32 filtres initiaux)
+    \item Traçabilité des hyperparamètres (optimizer, learning rate, loss)
+    \item Reproductibilité (seed, dataset, augmentation)
+\end{itemize}
+
+\subsubsection{Logging de métriques custom}
+
+Pour logger des métriques personnalisées (Dice, IoU) dans MLflow :
+
+\begin{lstlisting}
+# 1. Définir la métrique en Keras
+def dice_coeff(y_true, y_pred, smooth=1.0):
+    y_true_f = tf.reshape(y_true, [-1])
+    y_pred_f = tf.reshape(y_pred, [-1])
+    intersection = tf.reduce_sum(y_true_f * y_pred_f)
+    return (2.0 * intersection + smooth) / (
+        tf.reduce_sum(y_true_f) + tf.reduce_sum(y_pred_f) + smooth
+    )
+
+# 2. Compiler avec la métrique
+model.compile(
+    loss=combined_bce_dice_loss,
+    metrics=[dice_coeff, iou_metric, 'binary_accuracy']
+)
+
+# 3. Callback MLflow custom
+class MLflowMetricsCallback(keras.callbacks.Callback):
+    def on_epoch_end(self, epoch, logs=None):
+        if logs is not None:
+            for metric_name, metric_value in logs.items():
+                mlflow.log_metric(metric_name, metric_value, step=epoch)
+
+# 4. Entraînement
+history = model.fit(..., callbacks=[MLflowMetricsCallback()])
+
+# 5. Logger les meilleures valeurs
+best_epoch = np.argmin(history.history['val_loss'])
+mlflow.log_metric("best_val_dice", 
+                  history.history['val_dice_coeff'][best_epoch])
+\end{lstlisting}
+
+% ============================================================================
+\section{Part 2: Semantic Segmentation on Medical Data}
+% ============================================================================
+
+\subsection{Exercise 1: Implementing the U-Net Architecture}
+
+\subsubsection{Architecture complète}
+
+L'architecture U-Net implémentée comprend :
+
+\begin{itemize}
+    \item \textbf{Encodeur} : 4 niveaux avec doublement des filtres (32 $\rightarrow$ 64 $\rightarrow$ 128 $\rightarrow$ 256)
+    \item \textbf{Pont (Bottleneck)} : 256 filtres au niveau le plus profond
+    \item \textbf{Décodeur} : 3 niveaux avec skip connections (128 $\rightarrow$ 64 $\rightarrow$ 32)
+    \item \textbf{Sortie} : Conv2D(1, 1×1, sigmoid) pour segmentation binaire
+\end{itemize}
+
+\paragraph{Bloc convolutif de base :}
+\begin{lstlisting}
+def conv_block(input_tensor, num_filters):
+    """Conv2D -> BatchNorm -> ReLU (x2)"""
+    x = keras.layers.Conv2D(num_filters, (3, 3), padding='same')(input_tensor)
+    x = keras.layers.BatchNormalization()(x)
+    x = keras.layers.Activation('relu')(x)
+    
+    x = keras.layers.Conv2D(num_filters, (3, 3), padding='same')(x)
+    x = keras.layers.BatchNormalization()(x)
+    x = keras.layers.Activation('relu')(x)
+    return x
+\end{lstlisting}
+
+\paragraph{Encodeur :}
+\begin{lstlisting}
+# Level 1: 32 filters
+c1 = conv_block(inputs, 32)
+p1 = keras.layers.MaxPooling2D((2, 2))(c1)
+
+# Level 2: 64 filters
+c2 = conv_block(p1, 64)
+p2 = keras.layers.MaxPooling2D((2, 2))(c2)
+
+# Level 3: 128 filters
+c3 = conv_block(p2, 128)
+p3 = keras.layers.MaxPooling2D((2, 2))(c3)
+
+# Bottleneck: 256 filters
+b = conv_block(p3, 256)
+\end{lstlisting}
+
+\paragraph{Décodeur avec skip connections :}
+\begin{lstlisting}
+# Level 1: Upsample to 128 + skip from c3
+u1 = keras.layers.Conv2DTranspose(128, (2, 2), strides=(2, 2), 
+                                   padding='same')(b)
+u1 = keras.layers.Concatenate()([u1, c3])  # Skip connection
+d1 = conv_block(u1, 128)
+
+# Level 2: Upsample to 64 + skip from c2
+u2 = keras.layers.Conv2DTranspose(64, (2, 2), strides=(2, 2), 
+                                   padding='same')(d1)
+u2 = keras.layers.Concatenate()([u2, c2])
+d2 = conv_block(u2, 64)
+
+# Level 3: Upsample to 32 + skip from c1
+u3 = keras.layers.Conv2DTranspose(32, (2, 2), strides=(2, 2), 
+                                   padding='same')(d2)
+u3 = keras.layers.Concatenate()([u3, c1])
+d3 = conv_block(u3, 32)
+
+# Output layer
+outputs = keras.layers.Conv2D(1, (1, 1), activation='sigmoid')(d3)
+\end{lstlisting}
+
+\subsubsection{Statistiques du modèle}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|r|}
+\hline
+\textbf{Métrique} & \textbf{Valeur} \\
+\hline
+Total paramètres & 1,930,657 (7.36 MB) \\
+Paramètres entraînables & 1,927,841 (7.35 MB) \\
+Paramètres non-entraînables & 2,816 (11.00 KB) \\
+\hline
+\end{tabular}
+\caption{Statistiques du modèle U-Net}
+\end{table}
+
+\subsection{Exercise 2: Segmentation-Specific Metrics}
+
+\subsubsection{Implémentation du coefficient de Dice}
+
+\begin{lstlisting}
+def dice_coeff(y_true, y_pred, smooth=1.0):
+    """
+    Dice Similarity Coefficient (F1-Score for segmentation)
+    Formula: 2 * |A n B| / (|A| + |B|)
+    """
+    # Flatten tensors
+    y_true_f = tf.reshape(y_true, [-1])
+    y_pred_f = tf.reshape(y_pred, [-1])
+    
+    # Intersection
+    intersection = tf.reduce_sum(y_true_f * y_pred_f)
+    
+    # Dice formula
+    dice = (2.0 * intersection + smooth) / (
+        tf.reduce_sum(y_true_f) + tf.reduce_sum(y_pred_f) + smooth
+    )
+    return dice
+
+def dice_loss(y_true, y_pred):
+    """Dice loss = 1 - Dice coefficient"""
+    return 1.0 - dice_coeff(y_true, y_pred)
+\end{lstlisting}
+
+\subsubsection{Implémentation IoU (Intersection over Union)}
+
+\begin{lstlisting}
+def iou_metric(y_true, y_pred, smooth=1.0):
+    """
+    IoU = |A n B| / |A u B|
+    """
+    intersection = tf.reduce_sum(tf.abs(y_true * y_pred), axis=-1)
+    union = tf.reduce_sum(y_true, axis=-1) + tf.reduce_sum(y_pred, axis=-1) - intersection
+    
+    return tf.reduce_mean((intersection + smooth) / (union + smooth), axis=-1)
+\end{lstlisting}
+
+\subsubsection{Comparaison IoU vs Dice Coefficient}
+
+\paragraph{Sensibilité aux petites erreurs :}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|p{6cm}|p{6cm}|}
+\hline
+\textbf{Aspect} & \textbf{IoU} & \textbf{Dice} \\
+\hline
+Formule & $\frac{|A \cap B|}{|A \cup B|}$ & $\frac{2|A \cap B|}{|A| + |B|}$ \\
+\hline
+Sensibilité erreurs & Plus sensible, pénalise fortement FP et FN & Plus tolérant, scores généralement plus élevés \\
+\hline
+Masque petit & Chute rapide avec erreurs & Décroissance plus douce \\
+\hline
+Relation math. & Dice $= \frac{2 \cdot \text{IoU}}{1 + \text{IoU}}$ & Toujours $\geq$ IoU \\
+\hline
+Usage & Frontières précises requises (chirurgie) & Approximation acceptable (dépistage) \\
+\hline
+\end{tabular}
+\caption{Comparaison IoU vs Dice Coefficient}
+\end{table}
+
+\textbf{Exemple numérique :}
+Pour une prédiction avec IoU = 0.6 :
+\begin{equation}
+    \text{Dice} = \frac{2 \times 0.6}{1 + 0.6} = 0.75
+\end{equation}
+
+Le Dice donne un score 15\% plus élevé pour la même qualité de segmentation.
+
+\subsection{Résultats d'entraînement}
+
+\subsubsection{Configuration expérimentale}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|l|}
+\hline
+\textbf{Paramètre} & \textbf{Valeur} \\
+\hline
+Dataset & Synthétique (cercles bruités) \\
+Training samples & 200 images (128×128×1) \\
+Validation samples & 50 images (128×128×1) \\
+Epochs & 30 \\
+Batch size & 16 \\
+Optimizer & Adam (lr=1e-3) \\
+Loss function & BCE + Dice Loss \\
+Métriques & Dice, IoU, Binary Accuracy \\
+\hline
+\end{tabular}
+\caption{Configuration d'entraînement U-Net}
+\end{table}
+
+\subsubsection{Pipeline MLflow}
+
+Le pipeline complet intègre :
+\begin{enumerate}
+    \item Logging des hyperparamètres (architecture, optimizer, learning rate, loss, etc.)
+    \item Sauvegarde de l'architecture JSON
+    \item Callback custom pour métriques par epoch
+    \item Early stopping (patience=10 sur val\_loss)
+    \item ReduceLROnPlateau (factor=0.5, patience=5)
+    \item Logging du meilleur modèle et métriques finales
+\end{enumerate}
+
+% ============================================================================
+\section{Part 3: Introduction to 3D Convolutions and Volumetric Data}
+% ============================================================================
+
+\subsection{Concepts: Conv3D for Volumetric Data}
+
+\subsubsection{Conv3D Operation}
+
+\paragraph{Différences dimensionnelles :}
+
+\begin{itemize}
+    \item \textbf{Conv2D kernel} : $(K_h, K_w, C_{\text{in}}) \rightarrow C_{\text{out}}$
+    \begin{itemize}
+        \item Se déplace sur 2 dimensions spatiales (H, W)
+        \item Champ réceptif 2D à chaque position
+    \end{itemize}
+    
+    \item \textbf{Conv3D kernel} : $(K_d, K_h, K_w, C_{\text{in}}) \rightarrow C_{\text{out}}$
+    \begin{itemize}
+        \item Se déplace sur 3 dimensions spatiales (D, H, W)
+        \item Champ réceptif 3D (cube) à chaque position
+    \end{itemize}
+\end{itemize}
+
+\paragraph{Nécessité pour données volumétriques :}
+
+Les données médicales volumétriques (CT, IRM) forment des tenseurs $D \times H \times W \times C$ où :
+\begin{itemize}
+    \item D = profondeur (nombre de coupes/slices)
+    \item H, W = dimensions spatiales 2D
+    \item C = canaux (intensité, modalités multiples)
+\end{itemize}
+
+\textbf{Conv2D} traite chaque slice indépendamment $\Rightarrow$ perd la continuité inter-slices
+
+\textbf{Conv3D} capture les relations volumétriques $\Rightarrow$ essentiel pour structures 3D (tumeurs, organes)
+
+\paragraph{Exemple mathématique :}
+
+Pour une position $(d, i, j)$ :
+\begin{equation}
+y[d,i,j] = \sum_{k=0}^{K_d-1} \sum_{m=0}^{K_h-1} \sum_{n=0}^{K_w-1} w[k,m,n] \cdot x[d+k, i+m, j+n]
+\end{equation}
+
+La dimension supplémentaire $k$ permet d'apprendre des patterns volumétriques.
+
+\subsubsection{Memory Challenge: Engineering Trade-offs}
+
+\paragraph{Coût computationnel :}
+
+Pour un kernel $3 \times 3 \times 3$ avec $C_{\text{in}}$ et $C_{\text{out}}$ canaux :
+\begin{itemize}
+    \item \textbf{Conv2D} $(3 \times 3)$ : $9 \times C_{\text{in}} \times C_{\text{out}}$ paramètres
+    \item \textbf{Conv3D} $(3 \times 3 \times 3)$ : $27 \times C_{\text{in}} \times C_{\text{out}}$ paramètres ($3\times$ plus!)
+\end{itemize}
+
+Mémoire totale : $\mathcal{O}(D \times H \times W \times K_d \times K_h \times K_w \times C_{\text{in}} \times C_{\text{out}})$
+
+\paragraph{Trade-offs essentiels :}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{|l|p{5cm}|p{5cm}|}
+\hline
+\textbf{Dimension} & \textbf{Impact réduction} & \textbf{Recommandation} \\
+\hline
+Kernel size & $5^3 = 125$ vs $3^3 = 27$ params & Rester à $3 \times 3 \times 3$ \\
+\hline
+Nombre de filtres & Capacité réduite vs mémoire sauvée & 16-64 filtres (vs 256 en 2D) \\
+\hline
+Input depth (D) & $128^3 \approx 2$ GB vs $32^3 \approx 130$ MB & Patches $32^3$ ou $64^3$ \\
+\hline
+Stride/Pooling & Réduction rapide de la dimension spatiale & Pooling (2,2,2) agressif \\
+\hline
+Batch size & Gradient noise vs mémoire GPU & Souvent batch=1 ou 2 \\
+\hline
+Précision & float16 = 50\% mémoire économisée & Mixed precision training \\
+\hline
+\end{tabular}
+\caption{Trade-offs pour architectures Conv3D}
+\end{table}
+
+\paragraph{Stratégie recommandée :}
+
+\begin{lstlisting}
+# Architecture memory-efficient pour volume 32x32x32
+Input: (32, 32, 32, 1)
+Conv3D(16, 3x3x3, relu, same)  -> (32, 32, 32, 16)
+MaxPool3D(2x2x2)                -> (16, 16, 16, 16)
+Conv3D(32, 3x3x3, relu, same)  -> (16, 16, 16, 32)
+MaxPool3D(2x2x2)                -> (8, 8, 8, 32)
+Conv3D(64, 3x3x3, relu, same)  -> (8, 8, 8, 64)
+MaxPool3D(2x2x2)                -> (4, 4, 4, 64)
+Flatten + Dense
+\end{lstlisting}
+
+Estimation mémoire : $\approx 150$ MB forward pass, $\approx 450$ MB avec gradients.
+
+\subsection{Exercise 3: Conv3D Block and Engineering Discipline}
+
+\subsubsection{Architecture implémentée}
+
+\begin{lstlisting}
+def simple_conv3d_block(input_shape=(32, 32, 32, 1)):
+    inputs = keras.Input(input_shape)
+    
+    # Block 1: 16 filters
+    x = keras.layers.Conv3D(16, (3, 3, 3), activation='relu', 
+                             padding='same')(inputs)
+    x = keras.layers.BatchNormalization()(x)
+    x = keras.layers.MaxPool3D((2, 2, 2))(x)
+    
+    # Block 2: 32 filters
+    x = keras.layers.Conv3D(32, (3, 3, 3), activation='relu', 
+                             padding='same')(x)
+    x = keras.layers.BatchNormalization()(x)
+    x = keras.layers.MaxPool3D((2, 2, 2))(x)
+    
+    # Block 3: 64 filters
+    x = keras.layers.Conv3D(64, (3, 3, 3), activation='relu', 
+                             padding='same')(x)
+    x = keras.layers.BatchNormalization()(x)
+    x = keras.layers.MaxPool3D((2, 2, 2))(x)
+    
+    # Classifier
+    x = keras.layers.Flatten()(x)
+    x = keras.layers.Dropout(0.5)(x)
+    x = keras.layers.Dense(128, activation='relu')(x)
+    outputs = keras.layers.Dense(1, activation='sigmoid')(x)
+    
+    return keras.Model(inputs, outputs)
+\end{lstlisting}
+
+\subsubsection{Intégration MLflow}
+
+\begin{lstlisting}
+def train_conv3d_with_mlflow(X_train, Y_train, X_val, Y_val,
+                              input_shape=(32, 32, 32, 1),
+                              epochs=20, batch_size=4):
+    mlflow.set_experiment("3D_Volumetric_Analysis")
+    
+    with mlflow.start_run(run_name="Conv3D_Baseline"):
+        model_3d = simple_conv3d_block(input_shape)
+        
+        # Log Architecture
+        model_config = model_3d.to_json()
+        mlflow.log_dict({"model_config": model_config}, 
+                        "artifacts/model_architecture.json")
+        
+        # Log Hyperparameters
+        mlflow.log_param("optimizer", "adam")
+        mlflow.log_param("filters_start", 16)
+        mlflow.log_param("num_conv3d_blocks", 3)
+        mlflow.log_param("batch_size", batch_size)
+        
+        # Compile and train
+        model_3d.compile(optimizer='adam',
+                         loss='binary_crossentropy',
+                         metrics=['accuracy'])
+        
+        # Custom callback for metrics logging
+        class MLflow3DCallback(keras.callbacks.Callback):
+            def on_epoch_end(self, epoch, logs=None):
+                for metric_name, metric_value in logs.items():
+                    mlflow.log_metric(metric_name, metric_value, step=epoch)
+        
+        history = model_3d.fit(X_train, Y_train,
+                               validation_data=(X_val, Y_val),
+                               epochs=epochs,
+                               batch_size=batch_size,
+                               callbacks=[MLflow3DCallback()])
+        
+        # Log final metrics
+        mlflow.log_metric("final_val_loss", history.history['val_loss'][-1])
+        mlflow.log_metric("final_val_accuracy", 
+                          history.history['val_accuracy'][-1])
+        
+        print("MLflow tracking complete for 3D block experiment.")
+        return model_3d, history
+\end{lstlisting}
+
+\subsubsection{Génération de données 3D synthétiques}
+
+\begin{lstlisting}
+def generate_dummy_3d_data(n_samples=50, volume_size=32):
+    """Generate spherical 3D structures simulating medical volumes"""
+    X = np.zeros((n_samples, volume_size, volume_size, 
+                  volume_size, 1), dtype=np.float32)
+    Y = np.zeros((n_samples, 1), dtype=np.float32)
+    
+    for i in range(n_samples):
+        # Random sphere parameters
+        center = np.random.randint(volume_size//4, 3*volume_size//4, 3)
+        radius = np.random.randint(volume_size//8, volume_size//4)
+        
+        # Create spherical mask
+        coords = np.ogrid[:volume_size, :volume_size, :volume_size]
+        distance = np.sqrt((coords[0]-center[0])**2 + 
+                          (coords[1]-center[1])**2 + 
+                          (coords[2]-center[2])**2)
+        sphere = (distance <= radius).astype(np.float32)
+        
+        # Add noise
+        volume = sphere * 0.8 + np.random.randn(*sphere.shape) * 0.1
+        X[i, :, :, :, 0] = np.clip(volume, 0, 1)
+        Y[i, 0] = 1.0 if radius > volume_size // 6 else 0.0
+    
+    return X, Y
+\end{lstlisting}
+
+\subsection{Comparaison Conv2D vs Conv3D}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|c|c|}
+\hline
+\textbf{Aspect} & \textbf{U-Net (Conv2D)} & \textbf{Conv3D} \\
+\hline
+Input shape & (128, 128, 1) & (32, 32, 32, 1) \\
+\hline
+Paramètres & 1.93M & $\approx$150K \\
+\hline
+Mémoire training & $\approx$500 MB & $\approx$1.5 GB \\
+\hline
+Batch size & 16 & 4 \\
+\hline
+Tâche & Segmentation pixel-wise & Classification volumétrique \\
+\hline
+Contexte & Voisinage 2D spatial & Voisinage 3D volumétrique \\
+\hline
+Use case & Analyse slice unique & Volume CT/IRM complet \\
+\hline
+\end{tabular}
+\caption{Comparaison architectures 2D vs 3D}
+\end{table}
+
+% ============================================================================
+\section{Conclusion et Perspectives}
+% ============================================================================
+
+\subsection{Résumé des réalisations}
+
+Ce travail pratique a permis d'implémenter et d'évaluer :
+
+\begin{enumerate}
+    \item \textbf{Architecture U-Net complète} pour segmentation médicale binaire
+    \begin{itemize}
+        \item Encodeur 4 niveaux avec skip connections
+        \item Décodeur avec upsampling progressif
+        \item 1.93M paramètres, entraînement sur données synthétiques
+    \end{itemize}
+    
+    \item \textbf{Métriques personnalisées} adaptées à la segmentation
+    \begin{itemize}
+        \item Dice Coefficient : optimise le chevauchement
+        \item IoU (Jaccard Index) : plus sensible aux erreurs
+        \item Loss combinée BCE+Dice pour équilibrer calibration et overlap
+    \end{itemize}
+    
+    \item \textbf{Bonnes pratiques MLOps}
+    \begin{itemize}
+        \item Suivi d'expériences avec MLflow
+        \item Convention de nommage stricte pour reproductibilité
+        \item Logging automatique des hyperparamètres et métriques
+    \end{itemize}
+    
+    \item \textbf{Introduction Conv3D} pour données volumétriques
+    \begin{itemize}
+        \item Architecture 3-blocs (16→32→64 filtres)
+        \item Optimisations mémoire : patches $32^3$, batch\_size=4
+        \item Pipeline MLflow complet pour expériences 3D
+    \end{itemize}
+\end{enumerate}
+
+\subsection{Défis techniques résolus}
+
+\paragraph{Déséquilibre de classes :}
+Utilisation de Dice Loss au lieu de BCE standard pour prioriser le foreground minoritaire.
+
+\paragraph{Compatibilité API :}
+Migration de Keras backend (\texttt{K.flatten}, \texttt{K.sum}) vers opérations TensorFlow natives pour Keras 3.x.
+
+\paragraph{Contraintes mémoire Conv3D :}
+Application de trade-offs : réduction d'input ($32^3$ vs $128^3$), pooling agressif, batch\_size minimal.
+
+\subsection{Conclusion}
+
+Les techniques de segmentation sémantique et de convolution 3D sont cruciales pour l'imagerie médicale moderne. L'implémentation rigoureuse, le suivi d'expériences méthodique via MLflow, et la compréhension des trade-offs mémoire/performance constituent les fondations d'une ingénierie Deep Learning professionnelle. Les architectures U-Net et Conv3D, couplées aux métriques adaptées (Dice, IoU) et aux fonctions de perte robustes, permettent d'atteindre des performances cliniquement pertinentes sur des tâches complexes de segmentation et d'analyse volumétrique.
+
+% ============================================================================
+\appendix
+\section{Code Source Complet}
+% ============================================================================
+
+Le code source complet est disponible dans le dépôt GitHub :
+
+\begin{verbatim}
+https://github.com/shadow19walker/TP-DL
+\end{verbatim}
+
+\textbf{Fichiers principaux :}
+\begin{itemize}
+    \item \texttt{unet\_segmentation.py} : Implémentation U-Net, Conv3D, MLflow
+    \item \texttt{part1\_exercice1.md} : Réponses théoriques Part 1
+    \item \texttt{part1\_exercice2.md} : Convention MLflow et logging
+    \item \texttt{part2\_report.md} : Rapport U-Net et métriques
+    \item \texttt{part3\_concepts.md} : Théorie Conv3D et trade-offs
+    \item \texttt{part3\_report.md} : Implémentation Conv3D
+\end{itemize}
+
+\textbf{Lancement des expériences :}
+\begin{lstlisting}[language=bash]
+# U-Net uniquement
+python unet_segmentation.py --mode unet
+
+# Conv3D uniquement
+python unet_segmentation.py --mode conv3d
+
+# Les deux
+python unet_segmentation.py --mode both
+
+# Visualiser MLflow
+mlflow ui
+\end{lstlisting}
+
+
+\end{document}

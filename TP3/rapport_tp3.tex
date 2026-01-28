@@ -1,0 +1,614 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{geometry}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{caption}
+
+\geometry{left=2.5cm,right=2.5cm,top=2.5cm,bottom=2.5cm}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    language=Python,
+    commentstyle=\color{gray},
+    keywordstyle=\color{blue},
+    stringstyle=\color{red},
+    showstringspaces=false,
+    numbers=left,
+    numberstyle=\tiny\color{gray}
+}
+
+\title{\textbf{Travaux Pratiques 3\\Réseaux de Neurones Convolutifs\\et Vision par Ordinateur}}
+\author{KAMGA CHEUKO Franklin Davy   21p308\\
+Département de Génie Informatique\\
+École Nationale Supérieure Polytechnique de Yaoundé}
+\date{26 janvier 2026}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+\section{Introduction}
+
+Ce troisième travail pratique est consacré à la maîtrise des Réseaux de Neurones Convolutifs (CNN) et leurs applications fondamentales en vision par ordinateur. L'objectif est de comprendre les principes de base de la convolution, d'implémenter des architectures robustes, et d'explorer des tâches variées allant de la classification d'images au transfert de style.
+
+\subsection{Objectifs d'apprentissage}
+\begin{itemize}
+    \item Comprendre les principes fondamentaux des opérations de convolution et de pooling
+    \item Construire, entraîner et évaluer un CNN pour la classification d'images
+    \item Intégrer et comprendre l'utilité des blocs résiduels (ResNets)
+    \item Appliquer les CNN à la reconnaissance visuelle et au transfert de style
+    \item Maîtriser l'implémentation de ces concepts avec la bibliothèque Keras
+\end{itemize}
+
+\section{Partie 1 : Fondamentaux des CNN}
+
+\subsection{Concepts Théoriques}
+
+\subsubsection{Convolution : Rôle du Filtre et du Stride}
+
+\paragraph{Le Filtre (Kernel)}
+Un filtre convolutif est une matrice de poids apprenables (généralement de taille $3 \times 3$ ou $5 \times 5$) qui se déplace sur l'image d'entrée pour extraire des caractéristiques locales. Chaque filtre détecte un motif spécifique :
+\begin{itemize}
+    \item Les filtres des premières couches détectent des caractéristiques simples (bords, contours, textures)
+    \item Les filtres des couches profondes détectent des motifs complexes (formes, objets)
+\end{itemize}
+
+L'opération de convolution s'écrit mathématiquement :
+\begin{equation}
+    (I * K)(i,j) = \sum_{m}\sum_{n} I(i+m, j+n) \cdot K(m,n)
+\end{equation}
+où $I$ est l'image d'entrée et $K$ le noyau convolutif.
+
+\paragraph{Le Stride}
+Le stride définit le pas de déplacement du filtre sur l'image :
+\begin{itemize}
+    \item \textbf{Stride = 1} : le filtre se déplace pixel par pixel (sortie de grande dimension)
+    \item \textbf{Stride = 2} : le filtre saute un pixel à chaque déplacement (réduction spatiale)
+\end{itemize}
+
+La dimension de sortie se calcule par :
+\begin{equation}
+    \text{Output\_size} = \left\lfloor \frac{\text{Input\_size} - \text{Kernel\_size} + 2 \times \text{Padding}}{\text{Stride}} \right\rfloor + 1
+\end{equation}
+
+\paragraph{Objectif Principal d'une Couche Convolutive}
+L'objectif principal est d'\textbf{extraire des représentations hiérarchiques de caractéristiques} tout en préservant la structure spatiale de l'image. Contrairement aux couches fully-connected, les convolutions :
+\begin{itemize}
+    \item Réduisent drastiquement le nombre de paramètres (partage de poids)
+    \item Préservent la localité spatiale (convolution locale)
+    \item Sont invariantes par translation (même filtre partout)
+\end{itemize}
+
+\subsubsection{Pooling : Max Pooling vs Average Pooling}
+
+\paragraph{Max Pooling}
+Sélectionne la valeur \textbf{maximale} dans une fenêtre locale (généralement $2 \times 2$).
+\begin{itemize}
+    \item \textbf{Avantages} : Préserve les caractéristiques dominantes, robuste au bruit, invariance aux petites translations
+    \item \textbf{Usage} : Très utilisé en classification d'images (détection de présence de motifs)
+\end{itemize}
+
+\paragraph{Average Pooling}
+Calcule la \textbf{moyenne} des valeurs dans la fenêtre.
+\begin{itemize}
+    \item \textbf{Avantages} : Lissage global, préserve l'information diffuse
+    \item \textbf{Usage} : Souvent utilisé dans les dernières couches ou pour des tâches de régression
+\end{itemize}
+
+\paragraph{Rôle du Pooling}
+\begin{enumerate}
+    \item \textbf{Réduction de dimensionnalité} : Diminue la taille spatiale des feature maps (ex: $32 \times 32 \rightarrow 16 \times 16$)
+    \item \textbf{Extraction de caractéristiques robustes} : Réduit la sensibilité aux variations locales et au bruit
+    \item \textbf{Invariance spatiale} : Tolère les petites déformations et translations
+    \item \textbf{Réduction du coût computationnel} : Moins de calculs dans les couches suivantes
+\end{enumerate}
+
+\subsubsection{De l'Image à la Classification}
+
+\paragraph{Transformation Spatiale $\rightarrow$ Vecteur Plat}
+Les CNN extraient progressivement des feature maps spatiales ($H \times W \times C$). Pour la classification, ces représentations spatiales doivent être converties en un vecteur 1D pour les couches Dense :
+
+\begin{enumerate}
+    \item \textbf{Convolution + Pooling} : Extraction de features spatiales
+    \begin{equation}
+        \text{Image}_{32 \times 32 \times 3} \xrightarrow{\text{Conv+Pool}} \text{Features}_{8 \times 8 \times 64}
+    \end{equation}
+    
+    \item \textbf{Flatten} : Aplatissement en vecteur 1D
+    \begin{equation}
+        \text{Features}_{8 \times 8 \times 64} \xrightarrow{\text{Flatten}} \text{Vector}_{4096}
+    \end{equation}
+    
+    \item \textbf{Fully Connected (Dense)} : Classification
+    \begin{equation}
+        \text{Vector}_{4096} \xrightarrow{\text{Dense(512)}} \text{Features}_{512} \xrightarrow{\text{Dense(10, softmax)}} \text{Probabilities}_{10}
+    \end{equation}
+\end{enumerate}
+
+\paragraph{Pourquoi cette transformation ?}
+\begin{itemize}
+    \item Les \textbf{couches convolutives} préservent la structure spatiale pour détecter des motifs locaux
+    \item Les \textbf{couches Dense} combinent toutes les informations pour la décision globale (classification)
+    \item Le \textbf{Flatten} fait le pont entre ces deux paradigmes
+\end{itemize}
+
+\subsubsection{Réseaux Résiduels (ResNets)}
+
+\paragraph{Problème du Gradient Évanescent}
+Dans les réseaux très profonds (>20 couches), les gradients deviennent exponentiellement petits lors de la rétropropagation, rendant l'entraînement difficile voire impossible. Symptômes :
+\begin{itemize}
+    \item Les premières couches n'apprennent plus
+    \item Performances qui se dégradent avec l'ajout de couches (\textit{degradation problem})
+    \item Convergence très lente ou stagnation
+\end{itemize}
+
+\paragraph{Solution : Skip Connections (Connexions Résiduelles)}
+Au lieu d'apprendre $H(x)$ directement, le réseau apprend le résidu $F(x) = H(x) - x$ :
+\begin{equation}
+    H(x) = F(x) + x
+\end{equation}
+
+où $x$ est l'entrée du bloc, $F(x)$ est le chemin convolutif, et $H(x)$ est la sortie.
+
+\paragraph{Avantages des Skip Connections}
+\begin{enumerate}
+    \item \textbf{Propagation directe des gradients} : Les gradients peuvent circuler directement via les shortcuts, évitant le problème d'évanescence
+    
+    \item \textbf{Apprentissage facilité} : Si la transformation identité est optimale, il suffit d'apprendre $F(x) = 0$ (plus facile que d'apprendre l'identité)
+    
+    \item \textbf{Réseaux très profonds} : Permet d'entraîner des réseaux de 50, 101, voire 152 couches
+    
+    \item \textbf{Meilleure représentation} : Chaque bloc affine progressivement la représentation
+\end{enumerate}
+
+\paragraph{Formulation Mathématique du Gradient}
+Avec skip connection :
+\begin{equation}
+    \frac{\partial \mathcal{L}}{\partial x} = \frac{\partial \mathcal{L}}{\partial H} \cdot \left(1 + \frac{\partial F(x)}{\partial x}\right)
+\end{equation}
+
+Le terme "$+1$" garantit que le gradient ne s'annule jamais complètement, même si $\frac{\partial F}{\partial x} \rightarrow 0$.
+
+\section{Partie 2 : Implémentation CNN Basique}
+
+\subsection{Exercice 1 : Architecture CNN Classique}
+
+\subsubsection{Architecture du Modèle}
+
+Le modèle implémenté est un CNN séquentiel composé de :
+\begin{itemize}
+    \item \textbf{Bloc Convolutif 1} : Conv2D(32 filtres, $3 \times 3$) + ReLU + MaxPooling($2 \times 2$)
+    \item \textbf{Bloc Convolutif 2} : Conv2D(64 filtres, $3 \times 3$) + ReLU + MaxPooling($2 \times 2$)
+    \item \textbf{Flatten} : Aplatissement des feature maps
+    \item \textbf{Dense 1} : 512 neurones + ReLU
+    \item \textbf{Dense 2} : 10 neurones + Softmax (sortie de classification)
+\end{itemize}
+
+\subsubsection{Configuration d'Entraînement}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{ll}
+\toprule
+\textbf{Paramètre} & \textbf{Valeur} \\
+\midrule
+Dataset & CIFAR-10 \\
+Échantillons d'entraînement & 50,000 \\
+Échantillons de test & 10,000 \\
+Optimiseur & Adam \\
+Fonction de perte & Categorical Crossentropy \\
+Batch size & 64 \\
+Époques & 10 \\
+Validation split & 10\% (5,000 images) \\
+\bottomrule
+\end{tabular}
+\caption{Configuration d'entraînement du CNN basique}
+\end{table}
+
+\subsubsection{Résultats d'Entraînement}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{ccccc}
+\toprule
+\textbf{Époque} & \textbf{Train Acc} & \textbf{Train Loss} & \textbf{Val Acc} & \textbf{Val Loss} \\
+\midrule
+1  & 0.3902 & 1.6844 & 0.6142 & 1.1121 \\
+2  & 0.6250 & 1.0589 & 0.6612 & 0.9621 \\
+3  & 0.6932 & 0.8812 & 0.6846 & 0.9160 \\
+4  & 0.7343 & 0.7526 & 0.7102 & 0.8501 \\
+5  & 0.7818 & 0.6256 & 0.7278 & 0.8190 \\
+6  & 0.8238 & 0.5032 & 0.7348 & 0.8196 \\
+7  & 0.8661 & 0.3902 & 0.7214 & 0.9241 \\
+8  & 0.9006 & 0.2934 & 0.7188 & 0.9460 \\
+9  & 0.9342 & 0.2024 & 0.7188 & 1.0404 \\
+10 & 0.9529 & 0.1508 & 0.7086 & 1.1727 \\
+\bottomrule
+\end{tabular}
+\caption{Évolution des métriques pendant l'entraînement}
+\end{table}
+
+\subsubsection{Performance sur le Test Set}
+
+\begin{itemize}
+    \item \textbf{Précision (Accuracy)} : 70.19\%
+    \item \textbf{Perte (Loss)} : 1.2425
+\end{itemize}
+
+\subsubsection{Analyse des Résultats}
+
+\paragraph{Points Positifs}
+\begin{itemize}
+    \item Performance globale correcte pour un CNN simple sur CIFAR-10
+    \item Apprentissage rapide durant les 3 premières époques
+    \item Convergence stable de la loss d'entraînement
+\end{itemize}
+
+\paragraph{Signes de Surapprentissage (Overfitting)}
+À partir de l'époque 7, on observe une divergence entre les performances d'entraînement et de validation :
+\begin{itemize}
+    \item L'accuracy d'entraînement continue d'augmenter (90.06\% $\rightarrow$ 95.29\%)
+    \item L'accuracy de validation stagne puis décroît (0.7348 $\rightarrow$ 0.7086)
+    \item La loss de validation augmente (0.8196 $\rightarrow$ 1.1727)
+\end{itemize}
+
+Cela indique que le modèle commence à mémoriser les données d'entraînement plutôt que de généraliser.
+
+\paragraph{Recommandations d'Amélioration}
+\begin{enumerate}
+    \item \textbf{Early Stopping} : Arrêter l'entraînement autour de l'époque 5-6 pour éviter le surapprentissage
+    \item \textbf{Data Augmentation} : Ajouter des rotations, translations, et flips aléatoires
+    \item \textbf{Régularisation} : Ajouter des couches Dropout après les Dense layers
+    \item \textbf{Batch Normalization} : Stabiliser l'entraînement et améliorer la généralisation
+    \item \textbf{Architecture plus profonde} : Tester des architectures avec plus de blocs convolutifs
+\end{enumerate}
+
+\subsection{Exercice 2 : Introduction aux Blocs Résiduels}
+
+\subsubsection{Architecture d'un Bloc Résiduel}
+
+Un bloc résiduel simplifié comprend :
+\begin{enumerate}
+    \item \textbf{Chemin principal (Main Path)} :
+    \begin{itemize}
+        \item Conv2D(filters, $3 \times 3$, stride, ReLU)
+        \item Conv2D(filters, $3 \times 3$, padding='same')
+    \end{itemize}
+    
+    \item \textbf{Chemin résiduel (Skip Path)} :
+    \begin{itemize}
+        \item Si stride > 1 : Conv2D(filters, $1 \times 1$, stride) pour ajuster les dimensions
+        \item Sinon : connexion identité (x inchangé)
+    \end{itemize}
+    
+    \item \textbf{Fusion} :
+    \begin{itemize}
+        \item Addition élément par élément : $z = x + F(x)$
+        \item Activation ReLU finale : $\text{output} = \text{ReLU}(z)$
+    \end{itemize}
+\end{enumerate}
+
+\subsubsection{Exemple d'Architecture avec 3 Blocs Résiduels}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{ccccc}
+\toprule
+\textbf{Bloc} & \textbf{Input Shape} & \textbf{Filters} & \textbf{Stride} & \textbf{Output Shape} \\
+\midrule
+Input & - & - & - & $(32, 32, 3)$ \\
+1 & $(32, 32, 3)$ & 32 & 1 & $(32, 32, 32)$ \\
+2 & $(32, 32, 32)$ & 64 & 2 & $(16, 16, 64)$ \\
+3 & $(16, 16, 64)$ & 64 & 1 & $(16, 16, 64)$ \\
+\bottomrule
+\end{tabular}
+\caption{Progression des dimensions à travers 3 blocs résiduels}
+\end{table}
+
+\subsubsection{Avantage de l'Addition Input + Output}
+
+\paragraph{1. Propagation Efficace du Gradient}
+Lors de la rétropropagation :
+\begin{equation}
+    \frac{\partial \mathcal{L}}{\partial x} = \frac{\partial \mathcal{L}}{\partial z} \cdot \left(1 + \frac{\partial F(x)}{\partial x}\right)
+\end{equation}
+
+Le terme "$+1$" garantit que le gradient circule directement vers les couches antérieures, même si le gradient à travers $F(x)$ devient très petit.
+
+\paragraph{2. Apprentissage Résiduel}
+Au lieu d'apprendre la transformation complète $H(x)$, le réseau apprend uniquement le raffinement $F(x) = H(x) - x$. Si l'identité est déjà bonne, il suffit d'apprendre $F(x) \approx 0$, ce qui est plus facile.
+
+\paragraph{3. Réseaux Plus Profonds}
+Les ResNets permettent d'entraîner efficacement des architectures de 50+ couches, là où les CNN traditionnels stagnent à 20-30 couches.
+
+\section{Partie 3 : Applications Avancées}
+
+\subsection{Exercice 3 : Reconnaissance et Détection}
+
+\subsubsection{Classification d'Images (Complétion)}
+
+La classification d'images a été réalisée dans l'Exercice 1 avec un CNN basique atteignant 70.19\% de précision sur CIFAR-10.
+
+\paragraph{Caractéristiques}
+\begin{itemize}
+    \item \textbf{Entrée} : Image ($32 \times 32 \times 3$)
+    \item \textbf{Sortie} : Vecteur de probabilités sur 10 classes
+    \item \textbf{Objectif} : Répondre à "Quelle est la classe de cette image ?"
+\end{itemize}
+
+\subsubsection{Segmentation Sémantique : Architecture U-Net}
+
+\paragraph{Sortie d'un Modèle de Segmentation}
+Contrairement à la classification qui produit \textbf{une seule étiquette} pour toute l'image, la segmentation produit une \textbf{prédiction par pixel} :
+
+\begin{itemize}
+    \item \textbf{Classification} : Input $(H \times W \times 3) \rightarrow$ Output $(C)$ où $C$ = nombre de classes
+    \item \textbf{Segmentation} : Input $(H \times W \times 3) \rightarrow$ Output $(H \times W \times C)$
+\end{itemize}
+
+Chaque pixel reçoit une étiquette de classe, créant un masque de segmentation.
+
+\paragraph{Architecture U-Net}
+U-Net est une architecture en forme de "U" composée de :
+\begin{enumerate}
+    \item \textbf{Encodeur (Gauche - Downsampling)} :
+    \begin{itemize}
+        \item Convolutions + MaxPooling
+        \item Extraction de features de haut niveau
+        \item Réduction progressive de la résolution spatiale
+    \end{itemize}
+    
+    \item \textbf{Goulot d'étranglement (Bottleneck)} :
+    \begin{itemize}
+        \item Couche la plus profonde avec la plus faible résolution
+        \item Représentation sémantique compacte
+    \end{itemize}
+    
+    \item \textbf{Décodeur (Droite - Upsampling)} :
+    \begin{itemize}
+        \item Convolutions transposées (upsampling)
+        \item Reconstruction progressive de la résolution spatiale
+        \item Concaténation avec les skip connections de l'encodeur
+    \end{itemize}
+\end{enumerate}
+
+\paragraph{Rôle des Étapes d'Upsampling}
+\begin{enumerate}
+    \item \textbf{Restauration Spatiale} : Récupérer la résolution originale pour la prédiction pixel par pixel
+    
+    \item \textbf{Apprentissage Adaptatif} : Les convolutions transposées ont des poids apprenables (contrairement au simple redimensionnement bilinéaire)
+    
+    \item \textbf{Combinaison Multi-échelles} : Les skip connections combinent :
+    \begin{itemize}
+        \item Informations de bas niveau (détails fins) de l'encodeur
+        \item Informations de haut niveau (sémantique) du décodeur
+    \end{itemize}
+    
+    \item \textbf{Segmentation Précise} : Permet de localiser précisément les frontières des objets
+\end{enumerate}
+
+\paragraph{Progression de l'Upsampling}
+\begin{align*}
+    71 \times 71 &\xrightarrow{\text{UpSample} \times 2} 142 \times 142 \text{ (+ skip connection)} \\
+    142 \times 142 &\xrightarrow{\text{UpSample} \times 2} 284 \times 284 \text{ (+ skip connection)} \\
+    284 \times 284 &\xrightarrow{\text{UpSample} \times 2} 568 \times 568 \text{ (+ skip connection)} \\
+    568 \times 568 &\xrightarrow{\text{Conv } 1 \times 1} 572 \times 572 \times C
+\end{align*}
+
+\subsubsection{Détection d'Objets : Bounding Boxes}
+
+\paragraph{Concept de Bounding Box}
+Une bounding box est un rectangle défini par 4 coordonnées qui localise un objet dans l'image :
+\begin{itemize}
+    \item \textbf{Format $(x, y, w, h)$} :
+    \begin{itemize}
+        \item $x$ : position horizontale du coin supérieur gauche
+        \item $y$ : position verticale du coin supérieur gauche
+        \item $w$ : largeur de la boîte
+        \item $h$ : hauteur de la boîte
+    \end{itemize}
+\end{itemize}
+
+\paragraph{Comment un CNN Prédit les Bounding Boxes}
+Un réseau de détection produit deux types de sorties pour chaque objet :
+\begin{enumerate}
+    \item \textbf{Classification} : Scores de confiance pour chaque classe
+    \item \textbf{Localisation} : Coordonnées de la bounding box $(x, y, w, h)$
+\end{enumerate}
+
+\paragraph{Architecture Typique (YOLO)}
+\begin{align*}
+    \text{Image} &\xrightarrow{\text{CNN Backbone}} \text{Feature Maps} \\
+    &\xrightarrow{\text{Detection Head}} \text{Grid } S \times S \times (B \times (4 + C))
+\end{align*}
+
+où :
+\begin{itemize}
+    \item $S \times S$ = grille de cellules (ex: $13 \times 13$)
+    \item $B$ = nombre de boîtes par cellule (ex: 5)
+    \item $4$ = coordonnées $(x, y, w, h)$
+    \item $C$ = nombre de classes
+\end{itemize}
+
+\paragraph{Fonction de Perte Composite}
+\begin{equation}
+    \mathcal{L}_{\text{total}} = \alpha \cdot \mathcal{L}_{\text{class}} + \beta \cdot \mathcal{L}_{\text{box}}
+\end{equation}
+
+\begin{itemize}
+    \item $\mathcal{L}_{\text{class}}$ : Cross-entropy pour la classification
+    \item $\mathcal{L}_{\text{box}}$ : MSE ou Huber loss pour la régression des coordonnées
+\end{itemize}
+
+\paragraph{Métrique d'Évaluation : IoU}
+L'Intersection over Union mesure la qualité de la prédiction :
+\begin{equation}
+    \text{IoU} = \frac{\text{Aire de l'intersection}}{\text{Aire de l'union}}
+\end{equation}
+
+\begin{itemize}
+    \item IoU > 0.5 : Bonne détection
+    \item IoU > 0.75 : Excellente détection
+\end{itemize}
+
+\subsection{Exercice 4 : Transfert de Style Neural}
+
+\subsubsection{Chargement de VGG16}
+
+Le modèle VGG16 pré-entraîné sur ImageNet est utilisé comme extracteur de features fixes :
+\begin{lstlisting}
+vgg = keras.applications.VGG16(include_top=False, weights='imagenet')
+vgg.trainable = False
+\end{lstlisting}
+
+\begin{itemize}
+    \item \textbf{include\_top=False} : Supprime les couches fully-connected
+    \item \textbf{weights='imagenet'} : Utilise les poids pré-entraînés
+    \item \textbf{trainable=False} : Gèle le modèle (pas de mise à jour des poids)
+\end{itemize}
+
+\subsubsection{Couches de Features}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{ll}
+\toprule
+\textbf{Type} & \textbf{Couches} \\
+\midrule
+Contenu & block5\_conv2 \\
+Style & block1\_conv1, block2\_conv1, block3\_conv1, \\
+      & block4\_conv1, block5\_conv1 \\
+\bottomrule
+\end{tabular}
+\caption{Couches utilisées pour l'extraction de features}
+\end{table}
+
+\subsubsection{Rôle des Pertes de Contenu et de Style}
+
+\paragraph{Perte de Contenu (Content Loss)}
+Mesure la similarité des \textbf{activations} entre l'image générée $G$ et l'image de contenu $C$ au niveau de \texttt{block5\_conv2} :
+
+\begin{equation}
+    \mathcal{L}_{\text{content}} = \frac{1}{N} \sum_{i,j} \left(F^G_{ij} - F^C_{ij}\right)^2
+\end{equation}
+
+où $F^G$ et $F^C$ sont les feature maps.
+
+\paragraph{Objectif}
+Préserver la \textbf{structure spatiale} et les \textbf{objets} de l'image de contenu dans l'image générée.
+
+\paragraph{Perte de Style (Style Loss)}
+Mesure la similarité des \textbf{matrices de Gram} entre $G$ et l'image de style $S$ sur plusieurs couches :
+
+\begin{equation}
+    \mathcal{L}_{\text{style}} = \sum_{l} w_l \cdot \frac{1}{N_l} \sum_{i,j} \left(G^{l,G}_{ij} - G^{l,S}_{ij}\right)^2
+\end{equation}
+
+où la matrice de Gram capture les corrélations entre les feature maps :
+\begin{equation}
+    G^l = \frac{1}{N} F^l \cdot (F^l)^T
+\end{equation}
+
+\paragraph{Objectif}
+Capturer les \textbf{textures}, \textbf{couleurs}, et \textbf{motifs artistiques} de l'image de style, indépendamment de la position spatiale.
+
+\paragraph{Perte Totale}
+\begin{equation}
+    \mathcal{L}_{\text{total}} = \alpha \cdot \mathcal{L}_{\text{style}} + \beta \cdot \mathcal{L}_{\text{content}}
+\end{equation}
+
+avec :
+\begin{itemize}
+    \item $\alpha = 10^{-2}$ (poids de style)
+    \item $\beta = 10^{4}$ (poids de contenu)
+\end{itemize}
+
+\paragraph{Optimisation}
+L'image générée $G$ est initialisée à partir de l'image de contenu, puis optimisée pixel par pixel pour minimiser $\mathcal{L}_{\text{total}}$ pendant 10 époques × 100 pas.
+
+\subsubsection{Résultats Obtenus}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{cccc}
+\toprule
+\textbf{Époque} & \textbf{Loss Totale} & \textbf{Style Loss} & \textbf{Content Loss} \\
+\midrule
+1  & $3.27 \times 10^{19}$ & $3.27 \times 10^{19}$ & 4,879,540 \\
+5  & $3.27 \times 10^{19}$ & $3.27 \times 10^{19}$ & 5,898,997 \\
+10 & $3.27 \times 10^{19}$ & $3.27 \times 10^{19}$ & 6,239,320 \\
+\bottomrule
+\end{tabular}
+\caption{Évolution des pertes pendant le transfert de style}
+\end{table}
+
+\paragraph{Observation}
+La loss de style domine largement car les images utilisées étaient des bruits aléatoires (démo). Avec de vraies images, les valeurs seraient plus équilibrées et visuellement cohérentes.
+
+\subsubsection{Améliorations Recommandées}
+
+\begin{enumerate}
+    \item \textbf{Images réelles} : Utiliser de vraies images de contenu et de style (512×512)
+    \item \textbf{Learning rate} : Réduire à 0.02–0.1 pour stabiliser l'optimisation
+    \item \textbf{Poids ajustés} : Augmenter $\alpha$ pour plus de stylisation, ou $\beta$ pour plus de préservation du contenu
+    \item \textbf{Total Variation Loss} : Ajouter une régularisation pour lisser les artefacts
+    \item \textbf{Moins d'itérations} : 5 époques × 50 pas suffisent souvent pour un aperçu rapide
+\end{enumerate}
+
+\section{Conclusion}
+
+\subsection{Compétences Acquises}
+
+Au cours de ce TP, nous avons :
+\begin{itemize}
+    \item Compris les mécanismes fondamentaux des CNN (convolution, pooling, flatten)
+    \item Implémenté et entraîné un CNN basique sur CIFAR-10 avec 70.19\% de précision
+    \item Analysé le problème de surapprentissage et proposé des solutions
+    \item Exploré les blocs résiduels et leur rôle dans les réseaux profonds
+    \item Étudié trois tâches de vision : classification, segmentation (U-Net), détection (bounding boxes)
+    \item Implémenté un système complet de transfert de style neural avec VGG16
+\end{itemize}
+
+
+\subsection{Applications Réelles}
+
+Les techniques étudiées sont utilisées dans :
+\begin{itemize}
+    \item \textbf{Médecine} : Segmentation d'organes et détection de tumeurs
+    \item \textbf{Automobile} : Détection d'objets pour la conduite autonome
+    \item \textbf{Sécurité} : Reconnaissance faciale et surveillance
+    \item \textbf{Art} : Génération d'images, transfert de style, restauration
+    \item \textbf{Agriculture} : Détection de maladies des plantes
+\end{itemize}
+
+
+
+\appendix
+\section{Code Source}
+
+Le code complet est disponible dans le fichier \texttt{cnn\_classification.py} :
+\begin{itemize}
+    \item Préparation des données CIFAR-10
+    \item Implémentation du CNN basique
+    \item Entraînement et évaluation
+    \item Transfert de style neural avec VGG16
+\end{itemize}
+
+Lien GitHub : \url{https://github.com/shadow19walker/TP-DL}
+
+\end{document}
